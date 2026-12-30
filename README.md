@@ -26,4 +26,4 @@ docker run --rm --env-file .env q9m9
 
 ### Check retrieval
 
-Run `python evaluate.py ../system.txt` with private UTF-8 instructions after sync. Four Gemini calls print grounding evidence and check citations against retrieved articles. Review factual support and abstention manually. Offline tests simulate the provider. For a billable V1/V2 test, run `python experiment.py ../system.txt --live`. It creates and deletes an isolated store.
+Run `python evaluate.py ../system.txt` with private UTF-8 instructions after sync. Five Gemini calls print original answers and grounding excerpts. Filename-based citations are resolved separately against version-matched Markdown. Review factual support and abstention manually. Offline tests simulate the provider. For a billable V1/V2 test, run `python experiment.py ../system.txt --live`. It creates and deletes an isolated store.

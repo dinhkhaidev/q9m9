@@ -1,6 +1,11 @@
 import io
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from evaluate import check_citations
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
@@ -77,6 +82,26 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(main.run(), 1)
             store.assert_not_called()
         self.assertEqual(json.loads(out.getvalue())["status"], "failed")
+
+
+class CitationTests(unittest.TestCase):
+    def test_filename_alias_requires_exact_evidence(self):
+        doc = normalize(article())
+        title = f"42-{doc.digest[:12]}.md"
+        canonical = article()["html_url"]
+        alias = canonical + "-" + doc.digest[:12]
+        evidence = [SimpleNamespace(title=title, text="Visit https://app.optisigns.com for setup")]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "42.md"
+            path.write_bytes(doc.text.encode())
+            checked, ids = check_citations(f"[Guide]({alias})", evidence, path.parent)
+            self.assertEqual((checked, ids), (f"[Guide]({canonical})", {42}))
+            self.assertEqual(check_citations("https://app.optisigns.com", evidence, path.parent)[1], set())
+            with self.assertRaises(ValueError):
+                check_citations(canonical + "-fabricated", evidence, path.parent)
+            path.write_bytes(b"new revision")
+            with self.assertRaises(ValueError):
+                check_citations(alias, evidence, path.parent)
 
 
 class SyncTests(unittest.TestCase):
