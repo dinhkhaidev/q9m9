@@ -74,7 +74,7 @@ class SyncTests(unittest.TestCase):
         self.serial += 1
         stats["uploaded"] += 1
         item = dict(id=str(self.serial), status="in_progress",
-                    attributes=dict(article=str(doc.id), sha256=doc.digest, owner="q7m4"))
+                    attributes=dict(article=str(doc.id), sha256=doc.digest, owner="q9m9"))
         self.remote.append(item)
         return item
 
@@ -138,6 +138,8 @@ class SyncTests(unittest.TestCase):
         store.client.file_search_stores.upload_to_file_search_store = uploader
         item = store.upload(self.doc, {"uploaded": 0})
         config = uploader.call_args.kwargs["config"]
+        owner = next(m for m in config.custom_metadata if m.key == "owner")
+        self.assertEqual(owner.string_value, "q9m9")
         self.assertEqual(config.mime_type, "text/markdown")
         self.assertEqual(uploader.call_args.kwargs["file"].read(), self.doc.text.encode())
         record = types.Document(name=name, state="STATE_ACTIVE", custom_metadata=config.custom_metadata)
@@ -146,6 +148,9 @@ class SyncTests(unittest.TestCase):
         store.documents.get.return_value = record
         self.assertEqual(store.inventory()[1][0]["id"], name)
         store.wait(item)
+        store.verify(self.doc, name)
+        next(m for m in record.custom_metadata if m.key == "owner").string_value = "q7m4"
+        self.assertEqual(store.inventory()[1][0]["id"], name)
         store.verify(self.doc, name)
         with self.assertRaises(RuntimeError):
             store.verify(self.changed, name)

@@ -9,6 +9,8 @@ from google.genai import types
 
 CHUNK = 300
 OVERLAP = 60
+OWNER = "q9m9"
+ACCEPTED_OWNERS = {OWNER, "q7m4"}  # Read documents indexed before the rename.
 
 
 class Store:
@@ -23,7 +25,7 @@ class Store:
         groups = defaultdict(list)
         for doc in self.documents.list(parent=self.name):
             attrs = {entry.key: entry.string_value for entry in doc.custom_metadata or []}
-            if (attrs.get("owner") != "q7m4" or not attrs.get("article", "").isdigit()
+            if (attrs.get("owner") not in ACCEPTED_OWNERS or not attrs.get("article", "").isdigit()
                     or not re.fullmatch("[a-f0-9]{64}", attrs.get("sha256", ""))
                     or not doc.name.startswith(self.name + "/documents/")):
                 raise RuntimeError("dedicated store required, unmanaged document found")
@@ -35,7 +37,7 @@ class Store:
         return groups
 
     def upload(self, doc, stats):
-        metadata = {"owner": "q7m4", "article": str(doc.id), "sha256": doc.digest}
+        metadata = {"owner": OWNER, "article": str(doc.id), "sha256": doc.digest}
         operation = self.client.file_search_stores.upload_to_file_search_store(
             file_search_store_name=self.name, file=io.BytesIO(doc.text.encode()),
             config=types.UploadToFileSearchStoreConfig(
@@ -73,7 +75,7 @@ class Store:
         record = self.documents.get(name=name)
         attrs = {entry.key: entry.string_value for entry in record.custom_metadata or []}
         if (record.state != "STATE_ACTIVE" or attrs.get("sha256") != doc.digest
-                or attrs.get("article") != str(doc.id) or attrs.get("owner") != "q7m4"):
+                or attrs.get("article") != str(doc.id) or attrs.get("owner") not in ACCEPTED_OWNERS):
             raise RuntimeError("active document metadata mismatch")
 
     def detach(self, item):

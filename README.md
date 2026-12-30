@@ -1,8 +1,8 @@
-# q7m4 · Support knowledge sync
+# q9m9 · Support knowledge sync
 
 A one-shot worker converts public English OptiSigns articles to Markdown and maintains a Gemini File Search store.
 
-[Latest run JSON](https://raw.githubusercontent.com/dinhkhaidev/q7m4/status/last-run.json) · [Workflow runs](https://github.com/dinhkhaidev/q7m4/actions/workflows/daily.yml)
+[Latest run JSON](https://raw.githubusercontent.com/dinhkhaidev/q9m9/status/last-run.json) · [Workflow runs](https://github.com/dinhkhaidev/q9m9/actions/workflows/daily.yml)
 
 ### Run locally
 
@@ -13,8 +13,8 @@ python -m pip install -r requirements.txt
 python -m unittest -v
 python main.py --export-only
 python main.py
-docker build -t q7m4 .
-docker run --rm --env-file .env q7m4
+docker build -t q9m9 .
+docker run --rm --env-file .env q9m9
 ```
 
 ### How it works
