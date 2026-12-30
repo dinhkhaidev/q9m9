@@ -1,0 +1,9 @@
+.env*
+!.env.sample
+*.log
+*.pdf
+__pycache__/
+.venv/
+output/
+*.pem
+*.key
