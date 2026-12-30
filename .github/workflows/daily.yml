@@ -1,0 +1,56 @@
+name: Daily knowledge sync
+on:
+  schedule:
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      export_only:
+        description: Validate sources without Gemini
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency: knowledge-sync
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t worker .
+      - run: docker run --rm -v "$PWD/test_pipeline.py:/app/test_pipeline.py:ro" --entrypoint python worker -m unittest -v
+      - name: Run once
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_FILE_SEARCH_STORE_NAME: ${{ secrets.GEMINI_FILE_SEARCH_STORE_NAME }}
+          EXPORT_ONLY: ${{ inputs.export_only }}
+        run: |
+          set -eo pipefail
+          if [[ "$EXPORT_ONLY" == true ]]; then
+            docker run --rm worker --export-only | tee result.json
+          else
+            docker run --rm -e GEMINI_API_KEY -e GEMINI_FILE_SEARCH_STORE_NAME worker | tee result.json
+          fi
+      - name: Publish sanitized summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e 'type == "object" and has("status")' result.json >/dev/null 2>&1; then
+            echo '{"status":"failed","error":"No worker summary"}' > result.json
+          fi
+          jq --arg timestamp "$(date -u +%FT%TZ)" --arg commit "$GITHUB_SHA" --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{run,status,seconds,fetched,validated,added,updated,skipped,uploaded,indexed,estimated_new_chunks,active_verified,detached,unavailable_retained,current_article,error} | with_entries(select(.value != null)) | . + {$timestamp,$commit,$run_url}' result.json > last-run.json
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          parents=()
+          if git ls-remote --exit-code origin refs/heads/status >/dev/null; then
+            git fetch --depth=1 origin refs/heads/status
+            parents=(-p FETCH_HEAD)
+          fi
+          blob=$(git hash-object -w last-run.json)
+          tree=$(printf '100644 blob %s\tlast-run.json\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" "${parents[@]}" -m "Record run $GITHUB_RUN_ID")
+          git push origin "$commit:refs/heads/status"
