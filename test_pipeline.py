@@ -1,0 +1,168 @@
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import Mock, patch
+
+import main
+from provider import Store
+from source import Document, ENDPOINT, ORIGIN, YOUTUBE, catalog, normalize
+from sync import synchronize
+
+
+def article():
+    return dict(id=42, title="Device setup", locale="en-us", draft=False,
+                updated_at="2026-09-01T00:00:00Z", html_url=ORIGIN + "/hc/en-us/articles/42",
+                body="""<nav>Junk</nav><h2>Connect your screen</h2>
+                <p>Make sure your device is connected to the internet before you start.
+                Select the matching application and follow the steps below to finish setup.</p>
+                <ol><li>Open <a href="/guide">settings</a></li><li>Save changes</li></ol>
+                <pre><code>device.connect()<br>  save()</code></pre>
+                <h3><strong><img src="/screen" alt="Pairing code"></strong></h3>
+                <table><tr><th>Mode</th><th>Result</th></tr>
+                <tr><td>Public</td><td>Visible</td></tr></table>
+                <blockquote>Warning: keep the code private.</blockquote>""")
+
+
+class SourceTests(unittest.TestCase):
+    def test_semantics_and_identity(self):
+        doc = normalize(article())
+        self.assertEqual(doc.digest, normalize(article()).digest)
+        self.assertNotIn("Junk", doc.text)
+        for fragment in ("## Connect", "1. Open", "2. Save", "[settings](" + ORIGIN + "/guide)",
+                         "device.connect()\n  save()", "![Pairing code](" + ORIGIN + "/screen)",
+                         "| Public | Visible |", "> Warning:", "Article URL: " + article()["html_url"]):
+            self.assertIn(fragment, doc.text)
+
+    def test_reject_invalid_documents(self):
+        for change in (dict(draft=True), dict(body="<p>Short</p>"), dict(body=""),
+                       dict(id=43), dict(title="  "), dict(updated_at=None),
+                       dict(html_url="https://example.org/hc/en-us/articles/42")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                normalize(article() | change)
+
+    def test_pagination_duplicate_and_truncation(self):
+        first = dict(count=30, page=1, articles=[{"id": YOUTUBE}], next_page=ENDPOINT+"?page=2")
+        second = dict(count=30, page=2, articles=[{"id": i} for i in range(1, 30)], next_page=None)
+
+        def read(*pages):
+            return catalog(Mock(side_effect=[Mock(**{"json.return_value": p}) for p in pages]))
+
+        self.assertEqual(len(read(first, second)), 30)
+        for bad in (first | dict(next_page=None), first | dict(next_page="https://example.org"),
+                    first | dict(articles=[{"id": 1}])):
+            with self.assertRaises(ValueError):
+                read(bad, second)
+
+    @patch("sys.argv", ["main.py"])
+    @patch("main.catalog", side_effect=ValueError("incomplete source catalog"))
+    def test_source_failure_exits_before_provider(self, _):
+        with redirect_stdout(io.StringIO()) as out, patch("provider.Store") as store:
+            self.assertEqual(main.run(), 1)
+            store.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())["status"], "failed")
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        self.remote = []
+        self.doc = Document(1, "# Screen")
+        self.changed = Document(1, "# New screen")
+        self.serial = 0
+
+    def upload(self, doc, stats):
+        self.serial += 1
+        stats["uploaded"] += 1
+        item = dict(id=str(self.serial), status="in_progress",
+                    attributes=dict(article=str(doc.id), sha256=doc.digest, owner="q7m4"))
+        self.remote.append(item)
+        return item
+
+    def sync(self, docs, failure=None):
+        # Each run gets a fresh client. Only the simulated remote collection survives.
+        client = Store("fixture", "fileSearchStores/test")
+        client.inventory = lambda: {int(f["attributes"]["article"]): [x for x in self.remote if x["attributes"]["article"] == f["attributes"]["article"]] for f in self.remote}
+        client.upload = Mock(side_effect=self.upload)
+        client.wait = Mock(side_effect=lambda f: f.update(status="completed"))
+        client.verify = Mock()
+        client.detach = Mock(side_effect=self.remote.remove)
+        if failure:
+            getattr(client, failure).side_effect = RuntimeError(failure)
+        stats = {}
+        synchronize(client, client.inventory(), docs, stats)
+        return stats
+
+    def test_delta_and_replay(self):
+        self.assertEqual(self.sync([self.doc])["added"], 1)
+        replay = self.sync([self.doc])
+        self.assertEqual((replay["uploaded"], replay["skipped"]), (0, 1))
+        result = self.sync([self.changed, Document(2, "# Other")])
+        self.assertEqual((result["added"], result["updated"], result["detached"]), (1, 1, 1))
+        self.assertEqual(len(self.remote), 2)
+        self.assertEqual(self.remote[0]["attributes"]["sha256"], self.changed.digest)
+
+    def test_interruption_and_recovery(self):
+        for operation in ("upload", "wait", "verify", "detach"):
+            with self.subTest(operation=operation):
+                self.remote.clear()
+                self.sync([self.doc])
+                old = self.remote[0]
+                with self.assertRaises(RuntimeError):
+                    self.sync([self.changed], operation)
+                self.assertIn(old, self.remote)
+                retried = self.sync([self.changed])
+                self.assertEqual(retried["uploaded"], int(operation == "upload"))
+                self.assertEqual(len(self.remote), 1)
+                self.assertNotIn(old, self.remote)
+
+    def test_failed_index_and_duplicate(self):
+        self.sync([self.doc])
+        self.remote[0]["status"] = "failed"
+        self.assertEqual(self.sync([self.doc])["indexed"], 1)
+        self.remote.append(self.remote[0] | dict(id="extra"))
+        self.assertEqual(self.sync([self.doc])["uploaded"], 0)
+        self.assertEqual(len(self.remote), 1)
+
+    def test_completed_file_still_requires_verification(self):
+        self.sync([self.doc])
+        with self.assertRaises(RuntimeError):
+            self.sync([self.doc], "verify")
+
+    def test_sdk_upload_and_recovery(self):
+        from google.genai import types
+        store = Store("fixture", "fileSearchStores/test")
+        name = store.name + "/documents/one"
+        operation = Mock(done=True, error=None)
+        operation.response.document_name = name
+        uploader = Mock(return_value=operation)
+        store.client.file_search_stores.upload_to_file_search_store = uploader
+        item = store.upload(self.doc, {"uploaded": 0})
+        config = uploader.call_args.kwargs["config"]
+        self.assertEqual(config.mime_type, "text/markdown")
+        self.assertEqual(uploader.call_args.kwargs["file"].read(), self.doc.text.encode())
+        record = types.Document(name=name, state="STATE_ACTIVE", custom_metadata=config.custom_metadata)
+        store.documents = Mock()
+        store.documents.list.return_value = [record]
+        store.documents.get.return_value = record
+        self.assertEqual(store.inventory()[1][0]["id"], name)
+        store.wait(item)
+        store.verify(self.doc, name)
+        with self.assertRaises(RuntimeError):
+            store.verify(self.changed, name)
+        record.state = types.DocumentState.STATE_FAILED
+        with self.assertRaises(RuntimeError):
+            store.wait(item)
+        operation.error = {"code": 400}
+        with self.assertRaises(RuntimeError):
+            store.upload(self.doc, {"uploaded": 0})
+
+    def test_unmanaged_document_rejected(self):
+        store = Store("fixture", "fileSearchStores/test")
+        store.documents = Mock()
+        store.documents.list.return_value = [Mock(custom_metadata=[])]
+        with self.assertRaises(RuntimeError):
+            store.inventory()
+
+
+if __name__ == "__main__":
+    unittest.main()
