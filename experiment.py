@@ -14,7 +14,7 @@ from source import ORIGIN, normalize
 from sync import synchronize
 
 
-def fixture(key, label, setting):
+def fixture(key, label, setting, extra=""):
     return normalize(dict(
         id=key, title=f"Controlled {label} procedure", draft=False, locale="en-us",
         updated_at="2026-12-01T00:00:00Z", html_url=f"{ORIGIN}/hc/en-us/articles/{key}",
@@ -22,7 +22,7 @@ def fixture(key, label, setting):
         <p>In the OptiSigns training workspace, open the dedicated {label} settings.
         Set the verification label to <strong>{setting}</strong>. Press Save and refresh
         the screen. Confirm the new verification label appears on the display before
-        leaving the settings page.</p>"""))
+        leaving the settings page.</p>{extra}"""))
 
 
 def snapshot(store):
@@ -31,9 +31,12 @@ def snapshot(store):
 
 
 def experiment(key, name, instructions):
-    first = fixture(900001, "Zephyr panel", "COBALT-413")
+    first = fixture(900001, "Zephyr panel", "COBALT-413",
+                    "<p>Keep the display powered throughout the configuration process.</p>")
     second = fixture(900001, "Zephyr panel", "AMBER-782")
-    other = fixture(900002, "Orchid widget", "GREEN-390")
+    extra = "".join(f"<h2>Screen {i}</h2><p>Check the network and confirm the "
+                    "status indicator before continuing.</p>" for i in range(12))
+    other = fixture(900002, "Orchid widget", "GREEN-390", extra)
 
     def run(label, docs, expected):
         store = Store(key, name)
@@ -61,6 +64,22 @@ def experiment(key, name, instructions):
     run("add", [first, other], dict(added=1, skipped=1, uploaded=1))
     store = Store(key, name)
     before = snapshot(store)
+    stats = {}
+    synchronize(store, store.inventory(), [first], stats)
+    if stats["unavailable_ids"] != [other.id] or snapshot(store) != before:
+        raise RuntimeError("unavailable document was not retained")
+    print(json.dumps(dict(step="temporarily unavailable", **stats)))
+    cut = fixture(900002, "Orchid widget", "GREEN-390")
+    stats = {}
+    try:
+        synchronize(store, store.inventory(), [first, cut], stats)
+    except RuntimeError:
+        if (stats.get("quarantined") != 1 or stats["uploaded"] or stats["detached"]
+                or snapshot(store) != before):
+            raise
+    else:
+        raise RuntimeError("truncated update accepted")
+    print(json.dumps(dict(step="quarantine", **stats)))
     with patch.object(store, "detach", side_effect=InterruptedError("controlled stop")):
         try:
             synchronize(store, store.inventory(), [second, other], {})

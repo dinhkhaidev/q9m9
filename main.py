@@ -47,15 +47,15 @@ def run():
                           os.environ["GEMINI_FILE_SEARCH_STORE_NAME"])
             known = store.inventory()
             selected.update(known.keys() & articles.keys())
-            stats["unavailable_retained"] = len(known.keys() - articles.keys())
+            from sync import inspect_inventory, synchronize
+            inspect_inventory(known, selected, stats)
         docs = prepare(articles, selected, stats)
         out = Path("output")
         out.mkdir(exist_ok=True)
+        if not args.export_only:
+            synchronize(store, known, docs, stats, folder=out)
         for doc in docs:
             (out / f"{doc.id}.md").write_bytes(doc.text.encode())
-        if not args.export_only:
-            from sync import synchronize
-            synchronize(store, known, docs, stats)
         stats["status"] = "exported" if args.export_only else "success"
         return 0
     except Exception as exc:

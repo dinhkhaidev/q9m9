@@ -1,15 +1,19 @@
-# q9m9 · Support knowledge sync
+﻿# q9m9 · Support knowledge sync
 
-A one-shot worker converts public English OptiSigns articles to Markdown and maintains a Gemini File Search store.
+[Latest public run](https://raw.githubusercontent.com/dinhkhaidev/q9m9/status/last-run.json) · [Run history](https://github.com/dinhkhaidev/q9m9/actions/workflows/daily.yml)
 
-[Latest run JSON](https://raw.githubusercontent.com/dinhkhaidev/q9m9/status/last-run.json) · [Workflow runs](https://github.com/dinhkhaidev/q9m9/actions/workflows/daily.yml)
+### Setup and execution
 
-### Run locally
-
-Use Python 3.13 in a virtual environment. Copy `.env.sample` to `.env` and set `GEMINI_API_KEY` and `GEMINI_FILE_SEARCH_STORE_NAME` (full `fileSearchStores/…` name). Use a dedicated empty store. Indexing and queries can incur charges.
+Use Python 3.13 in a virtual environment. Copy `.env.sample` to `.env` and set `GEMINI_API_KEY` from [AI Studio](https://aistudio.google.com/apikey). Install dependencies, then create a dedicated store **once** if needed.
 
 ```sh
 python -m pip install -r requirements.txt
+python -c "from dotenv import load_dotenv; load_dotenv(); from google import genai; c=genai.Client(); print(c.file_search_stores.create(config={'display_name':'support-docs'}).name)"
+```
+
+Set `GEMINI_FILE_SEARCH_STORE_NAME` to the printed `fileSearchStores/...` name. Use the same project for both values. Indexing and queries may incur charges.
+
+```sh
 python -m unittest -v
 python main.py --export-only
 python main.py
@@ -17,13 +21,13 @@ docker build -t q9m9 .
 docker run --rm --env-file .env q9m9
 ```
 
-### How it works
+### Daily operation
 
-- Export checks every Zendesk page, then writes the 30 most recently updated articles plus YouTube and pairing guides to `output/<id>.md`. Sync also refreshes previously indexed IDs. Missing articles are retained for review.
-- Gemini document metadata persists IDs and Markdown hashes. The worker checks active state and metadata before retiring old versions. It resumes pending imports and reconciles visible duplicates. A crash before an upload becomes visible can cause temporary duplicates. Use one writer.
-- Whitespace chunks of 300 words overlap by 60 to preserve adjacent steps. Logs estimate newly indexed chunks locally. The SDK reports document state without exact chunk counts.
-- GitHub Actions runs daily at 20:17 UTC. Add both variables under Settings ? Secrets and variables ? Actions ? New repository secret. Manual exports report `exported`. Only completed syncs report `success`. Failures exit nonzero.
+- GitHub Actions runs at 20:17 UTC. Add both names under Settings → Secrets and variables → Actions. Use one writer. Export writes Markdown to `output/` without Gemini. Sync refreshes the latest 30 English Zendesk articles, the YouTube and pairing guides, and all previously indexed IDs still available.
+- Gemini metadata stores article IDs and SHA-256 hashes. Active replacements precede retirement. Missing articles are retained and reported. Unresolved duplicates, rejected input and quarantined changes fail the run.
+- Checks compare markup, byte size and available heading/list counts. Shrinkage over 65% requires review. Older documents may lack structural metadata. Heuristics can miss partial loss or flag genuine rewrites.
+- Whitespace chunks use 300 tokens with 60 overlapping to retain nearby steps. The local estimate counts whitespace-separated words, then one extra chunk per 240 words beyond 300, rounded up. Gemini reports document state, not exact chunk totals.
 
-### Check retrieval
+### Verify answers
 
-Run `python evaluate.py ../system.txt` with private UTF-8 instructions after sync. Five Gemini calls print original answers and grounding excerpts. Filename-based citations are resolved separately against version-matched Markdown. Review factual support and abstention manually. Offline tests simulate the provider. For a billable V1/V2 test, run `python experiment.py ../system.txt --live`. It creates and deletes an isolated store.
+After sync, run `python evaluate.py ../system.txt` with your UTF-8 system instructions. Five API queries check raw citation labels, source versions, list limits and abstention signals. Review accuracy and warnings manually. `python experiment.py ../system.txt --live` creates and removes a separate store for change and recovery tests.

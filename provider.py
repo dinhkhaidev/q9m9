@@ -33,11 +33,13 @@ class Store:
                      "STATE_PENDING": "in_progress"}.get(doc.state)
             if not state:
                 raise RuntimeError("unknown document state")
-            groups[int(attrs["article"])].append(dict(id=doc.name, status=state, attributes=attrs))
+            groups[int(attrs["article"])].append(dict(id=doc.name, status=state, attributes=attrs,
+                                                      size=doc.size_bytes))
         return groups
 
     def upload(self, doc, stats):
         metadata = {"owner": OWNER, "article": str(doc.id), "sha256": doc.digest}
+        metadata.update({key: str(value) for key, value in doc.structure.items()})
         operation = self.client.file_search_stores.upload_to_file_search_store(
             file_search_store_name=self.name, file=io.BytesIO(doc.text.encode()),
             config=types.UploadToFileSearchStoreConfig(

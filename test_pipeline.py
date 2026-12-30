@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from evaluate import check_citations
+from evaluate import check_citations, check_response
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
@@ -55,6 +55,14 @@ class SourceTests(unittest.TestCase):
                          "| Public | Visible |", "> Warning:", "Article URL: " + article()["html_url"]):
             self.assertIn(fragment, doc.text)
 
+    def test_cut_markup_and_incomplete_links(self):
+        row = article()
+        body = row["body"] * 6
+        for broken in [body[:len(body)//5], body + "<a href=", body + "<p>unfinished",
+                       body + '<a href="https://">invalid</a>', body + "<h2>bad</p>"]:
+            with self.subTest(tail=broken[-12:]), self.assertRaises(ValueError):
+                normalize(row | dict(body=broken))
+
     def test_reject_invalid_documents(self):
         for change in (dict(draft=True), dict(body="<p>Short</p>"), dict(body=""),
                        dict(id=43), dict(title="  "), dict(updated_at=None),
@@ -85,7 +93,19 @@ class SourceTests(unittest.TestCase):
 
 
 class CitationTests(unittest.TestCase):
-    def test_filename_alias_requires_exact_evidence(self):
+    def test_list_limits_and_unsupported(self):
+        for marker in ["-", "*", "+", "\u2022", "1.", "2)"]:
+            with self.subTest(marker=marker):
+                check_citations((marker + " word\n") * 5, [])
+                with self.assertRaises(ValueError):
+                    check_citations((marker + " word\n") * 6, [])
+        for text in ["Tomorrow will be sunny.", "It will be 24 degrees.",
+                     "I cannot confirm, but it will be 24 degrees."]:
+            with self.assertRaises(ValueError):
+                check_response(text, [], unsupported=True)
+        check_response("I do not have that information.", [], unsupported=True)
+
+    def test_raw_citation_requires_label_and_canonical_version(self):
         doc = normalize(article())
         title = f"42-{doc.digest[:12]}.md"
         canonical = article()["html_url"]
@@ -94,8 +114,12 @@ class CitationTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "42.md"
             path.write_bytes(doc.text.encode())
-            checked, ids = check_citations(f"[Guide]({alias})", evidence, path.parent)
-            self.assertEqual((checked, ids), (f"[Guide]({canonical})", {42}))
+            line = f"Article URL: {canonical}"
+            self.assertEqual(check_response(line, evidence, 42, folder=path.parent), {42})
+            for bad in [f"[Guide]({canonical})", f"Article URL: {alias}", "No sources",
+                        "\n".join([line] * 4), f"See Article URL: {canonical}"]:
+                with self.assertRaises(ValueError):
+                    check_response(bad, evidence, 42, folder=path.parent)
             self.assertEqual(check_citations("https://app.optisigns.com", evidence, path.parent)[1], set())
             with self.assertRaises(ValueError):
                 check_citations(canonical + "-fabricated", evidence, path.parent)
@@ -105,6 +129,29 @@ class CitationTests(unittest.TestCase):
 
 
 class SyncTests(unittest.TestCase):
+    def test_worker_reports_quarantine_and_preserves_local_copy(self):
+        original = normalize(article() | dict(body=article()["body"] * 5))
+        previous = dict(id="old", status="completed", size=len(original.text.encode()),
+                        attributes={"sha256": original.digest})
+        client = Mock()
+        client.inventory.return_value = {42: [previous]}
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            saved = out / "42.md"
+            saved.write_bytes(original.text.encode())
+            with (patch("main.catalog", return_value={42: article()}), patch("main.YOUTUBE", 42),
+                  patch("provider.Store", return_value=client), patch("main.Path", return_value=out),
+                  patch("sys.argv", ["main.py"]), patch("main.load_dotenv"),
+                  patch.dict("os.environ", GEMINI_API_KEY="fixture", GEMINI_FILE_SEARCH_STORE_NAME="fixture"),
+                  redirect_stdout(io.StringIO()) as log):
+                self.assertEqual(main.run(), 1)
+            stats = json.loads(log.getvalue())
+            self.assertEqual(stats["status"], "failed")
+            self.assertEqual(stats["quarantine"], {"42": "severe_shrink"})
+            self.assertEqual(saved.read_bytes(), original.text.encode())
+            client.upload.assert_not_called()
+            client.detach.assert_not_called()
+
     def setUp(self):
         self.remote = []
         self.doc = Document(1, "# Screen")
@@ -114,7 +161,7 @@ class SyncTests(unittest.TestCase):
     def upload(self, doc, stats):
         self.serial += 1
         stats["uploaded"] += 1
-        item = dict(id=str(self.serial), status="in_progress",
+        item = dict(id=str(self.serial), status="in_progress", size=len(doc.text.encode()),
                     attributes=dict(article=str(doc.id), sha256=doc.digest, owner="q9m9"))
         self.remote.append(item)
         return item
@@ -132,6 +179,43 @@ class SyncTests(unittest.TestCase):
         stats = {}
         synchronize(client, client.inventory(), docs, stats)
         return stats
+
+    def test_quarantine_before_upload_and_legitimate_shortening(self):
+        row = article()
+        original = normalize(row | dict(body=row["body"] * 5))
+        shorter = normalize(row | dict(body=row["body"] * 4))
+        self.sync([original])
+        self.remote[0]["attributes"].update(original.structure)
+        before = self.remote[0]
+        with self.assertRaisesRegex(RuntimeError, "unsafe replacement"):
+            self.sync([normalize(row)])
+        self.assertEqual(self.remote, [before])
+        self.assertEqual(self.serial, 1)
+        self.assertEqual(self.sync([shorter])["updated"], 1)
+
+    def test_structural_loss_and_legacy_metadata(self):
+        from sync import replacement_risk
+        old = Document(1, "## Heading\n- Instruction\n" * 10)
+        self.sync([old])
+        self.remote[0]["attributes"].update(old.structure)
+        flat = Document(1, "Saved words without structure " * 9)
+        self.assertEqual(replacement_risk(flat, self.remote), "structure_loss")
+        self.remote[0].pop("size")
+        self.assertEqual(replacement_risk(flat, self.remote), "missing_baseline")
+
+    def test_unavailable_duplicate_retained_and_reported(self):
+        self.sync([self.doc, Document(2, "# Missing")])
+        result = self.sync([self.doc])
+        self.assertEqual(result["unavailable_ids"], [2])
+        self.remote.append(self.remote[-1] | dict(id="another"))
+        client = Mock()
+        stats = {}
+        with self.assertRaisesRegex(RuntimeError, "inventory"):
+            synchronize(client, {1: self.remote[:1], 2: self.remote[1:]}, [self.doc], stats)
+        self.assertEqual(stats["duplicate_ids"], [2])
+        self.assertEqual(stats["unresolved_ids"], [2])
+        client.upload.assert_not_called()
+        client.detach.assert_not_called()
 
     def test_delta_and_replay(self):
         self.assertEqual(self.sync([self.doc])["added"], 1)

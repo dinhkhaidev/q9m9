@@ -1,6 +1,7 @@
 """Acquire the public English catalog and convert article bodies only."""
 from collections import Counter
 from datetime import datetime
+from html.parser import HTMLParser
 import hashlib
 import re
 from dataclasses import dataclass
@@ -26,6 +27,36 @@ class Document:
     @property
     def digest(self):
         return hashlib.sha256(self.text.encode()).hexdigest()
+
+    @property
+    def structure(self):
+        return {
+            "headings": len(re.findall(r"^#{2,6} ", self.text, re.M)),
+            "steps": len(re.findall(r"^ *(?:[-*+] |\d+[.)] )", self.text, re.M)),
+        }
+
+
+class BodyCheck(HTMLParser):
+    """Check explicit block boundaries before BeautifulSoup can repair a cut response."""
+    blocks = set("p div h1 h2 h3 h4 h5 h6 ul ol li table tr td th pre figure blockquote a".split())
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.blocks:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.blocks and (not self.stack or self.stack.pop() != tag):
+            raise ValueError("mismatched article markup")
+
+    def check(self, html):
+        self.feed(html)
+        if self.stack or self.rawdata.lstrip().startswith("<"):
+            raise ValueError("incomplete article markup")
+        self.close()
 
 
 def catalog(get=None):
@@ -67,6 +98,7 @@ def normalize(row):
         raise ValueError(f"invalid metadata or body for {key}")
     if datetime.fromisoformat(row["updated_at"]).tzinfo is None:
         raise ValueError(f"missing timestamp offset for {key}")
+    BodyCheck().check(row["body"])
     soup = BeautifulSoup(row["body"], "html.parser")
     for tag in soup.select("script, style, nav, footer, .advertisement, [hidden]"):
         tag.decompose()
@@ -76,7 +108,13 @@ def normalize(row):
         tag.string = tag.get("title") or "Watch video"
     for tag in soup.select("a[href], img[src]"):
         attr = "href" if tag.name == "a" else "src"
-        target = urljoin(url, tag[attr].strip())
+        raw = tag[attr].strip()
+        parsed = urlsplit(raw)
+        if not raw or (parsed.scheme in ("http", "https") and not parsed.hostname):
+            raise ValueError(f"invalid link for {key}")
+        target = urljoin(url, raw)
+        if re.search(r"\s", urlsplit(target).netloc):
+            raise ValueError(f"invalid link host for {key}")
         if urlsplit(target).scheme not in ("https", "http", "mailto", "tel"):
             del tag[attr]
             continue
