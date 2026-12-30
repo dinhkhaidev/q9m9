@@ -1,4 +1,6 @@
 """Acquire the public English catalog and convert article bodies only."""
+from collections import Counter
+from datetime import datetime
 import hashlib
 import re
 from dataclasses import dataclass
@@ -59,10 +61,12 @@ def catalog(get=None):
 
 def normalize(row):
     key, url, title = row["id"], row["html_url"], row["title"].strip()
-    if (not re.fullmatch(re.escape(ORIGIN) + rf"/hc/en-us/articles/{key}(?:-[^\s/?#]+)?", url)
+    if (type(key) is not int or key <= 0 or not re.fullmatch(re.escape(ORIGIN) + rf"/hc/en-us/articles/{key}(?:-[^\s/?#]+)?", url)
             or not title or "\n" in title or row["locale"] != "en-us"
             or row["draft"] is not False or not row["updated_at"] or not row["body"]):
         raise ValueError(f"invalid metadata or body for {key}")
+    if datetime.fromisoformat(row["updated_at"]).tzinfo is None:
+        raise ValueError(f"missing timestamp offset for {key}")
     soup = BeautifulSoup(row["body"], "html.parser")
     for tag in soup.select("script, style, nav, footer, .advertisement, [hidden]"):
         tag.decompose()
@@ -80,7 +84,14 @@ def normalize(row):
         if tag.name == "a" and not tag.get_text(strip=True) and not tag.img:
             tag.string = target
     for tag in soup.select("table"):
-        if len(tag.find_all("tr")) == 1 and len(tag.find_all("td")) == 1:
+        rows = tag.find_all("tr")
+        if (len(rows) == 2 and len(tag.select("td, th")) == 2
+                and rows[0].get_text(strip=True).upper() in {"NOTE", "IMPORTANT", "TIP", "IMPORTANT NOTE"}):
+            # Zendesk embeds callouts as tables. Table conversion flattens nested lists.
+            tag.name = "blockquote"
+            for child in tag.select("thead, tbody, tr, td, th"):
+                child.name = "div"
+        elif len(rows) == 1 and len(tag.find_all("td")) == 1:
             tag.name = "blockquote"
             for child in tag.select("tr, tbody, td"):
                 child.unwrap()
@@ -92,12 +103,14 @@ def normalize(row):
     plain = soup.get_text(" ", strip=True)
     # Shortest initial guide had 112 words. Reject stubs and major conversion loss.
     words = re.findall(r"\w+", plain.casefold())
-    output_words = set(re.findall(r"\w+", body.casefold()))
+    output_words = Counter(re.findall(r"\w+", body.casefold().replace("\\_", "_")))
+    retained = sum((Counter(words) & output_words).values())
     if (len(words) < 30 or "\x00" in body or "\ufffd" in body
-            or sum(w in output_words for w in words) < 0.95 * len(words)
+            or retained < 0.95 * len(words)
+            or len(set(words)) < 10
             or any(t.get_text().strip() not in body for t in soup.select("pre"))
             or any(img["src"] not in body for img in soup.select("img[src]"))
-            or any(a["href"] not in body for a in soup.select("a[href]") if a.get_text(strip=True))):
+            or any(a["href"] not in body for a in soup.select("a[href]"))):
         raise ValueError(f"insufficient article text for {key}")
     return Document(key, f"# {title}\n\nArticle URL: {url}\n\n{body}\n")
 

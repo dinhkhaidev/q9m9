@@ -22,8 +22,8 @@ docker run --rm --env-file .env q9m9
 - Export checks every Zendesk page, then writes the 30 most recently updated articles plus YouTube and pairing guides to `output/<id>.md`. Sync also refreshes previously indexed IDs. Missing articles are retained for review.
 - Gemini document metadata persists IDs and Markdown hashes. The worker checks active state and metadata before retiring old versions. It resumes pending imports and reconciles visible duplicates. A crash before an upload becomes visible can cause temporary duplicates. Use one writer.
 - Whitespace chunks of 300 words overlap by 60 to preserve adjacent steps. Logs estimate newly indexed chunks locally. The SDK reports document state without exact chunk counts.
-- GitHub Actions runs daily at 20:17 UTC. Set both Gemini variables as repository secrets. Manual exports report `exported`. Only completed syncs report `success`. Failures exit nonzero.
+- GitHub Actions runs daily at 20:17 UTC. Add both variables under Settings ? Secrets and variables ? Actions ? New repository secret. Manual exports report `exported`. Only completed syncs report `success`. Failures exit nonzero.
 
 ### Check retrieval
 
-Run `python evaluate.py ../system.txt` with private UTF-8 instructions after sync. Four Gemini calls print grounding evidence and check citations against retrieved articles. Review factual support and abstention manually. Offline tests simulate the provider. Active indexing alone does not prove retrieval.
+Run `python evaluate.py ../system.txt` with private UTF-8 instructions after sync. Four Gemini calls print grounding evidence and check citations against retrieved articles. Review factual support and abstention manually. Offline tests simulate the provider. For a billable V1/V2 test, run `python experiment.py ../system.txt --live`. It creates and deletes an isolated store.

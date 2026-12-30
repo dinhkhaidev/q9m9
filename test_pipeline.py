@@ -25,6 +25,22 @@ def article():
 
 
 class SourceTests(unittest.TestCase):
+    def test_warning_list_and_rejected_count(self):
+        row = article()
+        row["body"] += ("<table><tr><td>IMPORTANT</td></tr><tr><td><ul>"
+                        "<li>Record settings</li><li>Confirm removal</li></ul></td></tr></table>")
+        self.assertIn("> - Record settings\n> - Confirm removal", normalize(row).text)
+        stats = {}
+        with self.assertRaises(ValueError):
+            main.prepare({42: row, 43: dict(row, body="")}, {42, 43}, stats)
+        self.assertEqual(stats["rejected_ids"], [43])
+        self.assertEqual(stats["accepted"], 1)
+
+    def test_repeated_text_and_bad_date_rejected(self):
+        for change in (dict(body="loading " * 80), dict(updated_at="yesterday")):
+            with self.assertRaises(ValueError):
+                normalize(article() | change)
+
     def test_semantics_and_identity(self):
         doc = normalize(article())
         self.assertEqual(doc.digest, normalize(article()).digest)
@@ -127,6 +143,16 @@ class SyncTests(unittest.TestCase):
         self.sync([self.doc])
         with self.assertRaises(RuntimeError):
             self.sync([self.doc], "verify")
+
+    @patch("sync.time.sleep")
+    def test_silent_delete_failure_is_not_success(self, sleep):
+        self.sync([self.doc])
+        client = Mock()
+        client.inventory.return_value = {1: list(self.remote)}
+        client.upload.side_effect = self.upload
+        with self.assertRaisesRegex(RuntimeError, "inventory"):
+            synchronize(client, client.inventory(), [self.changed], {})
+        client.detach.assert_called_once()
 
     def test_sdk_upload_and_recovery(self):
         from google.genai import types

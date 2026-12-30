@@ -10,16 +10,36 @@ from dotenv import load_dotenv
 from source import YOUTUBE, catalog, normalize
 
 
+def prepare(articles, selected, stats):
+    stats.update(selected=len(selected), unselected=len(articles) - len(selected),
+                 normalized=0, accepted=0, rejected=0, rejected_ids=[])
+    docs = []
+    for key in sorted(selected):
+        try:
+            doc = normalize(articles[key])
+        except (ValueError, TypeError, AttributeError, KeyError):
+            stats["rejected"] += 1
+            stats["rejected_ids"].append(key)
+            continue
+        stats["normalized"] += 1
+        docs.append(doc)
+    stats["accepted"] = stats["validated"] = len(docs)
+    if stats["rejected"]:
+        raise ValueError("invalid source documents, synchronization cancelled")
+    return docs
+
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("--export-only", action="store_true")
     args = parser.parse_args()
     load_dotenv()
     started = time.monotonic()
-    stats = {"run": uuid.uuid4().hex, "status": "failed"}
+    stats = {"run": uuid.uuid4().hex, "status": "failed",
+             "mode": "export" if args.export_only else "sync"}
     try:
         articles = catalog()
-        stats["fetched"] = len(articles)
+        stats["discovered"] = stats["fetched"] = len(articles)
         selected = set(list(articles)[:30]) | {YOUTUBE} | ({59043702015891} & articles.keys())
         if not args.export_only:
             from provider import Store
@@ -28,8 +48,7 @@ def run():
             known = store.inventory()
             selected.update(known.keys() & articles.keys())
             stats["unavailable_retained"] = len(known.keys() - articles.keys())
-        docs = [normalize(articles[key]) for key in sorted(selected)]
-        stats["validated"] = len(docs)
+        docs = prepare(articles, selected, stats)
         out = Path("output")
         out.mkdir(exist_ok=True)
         for doc in docs:

@@ -1,4 +1,5 @@
-"""Reconcile a dedicated store. Only retire versions after a searchable replacement."""
+"""Reconcile a dedicated store after checking active state and identity."""
+import time
 from math import ceil
 
 from provider import CHUNK, OVERLAP
@@ -42,3 +43,14 @@ def synchronize(store, known, docs, stats):
         action = "updated" if changed else "skipped" if ready else "added"
         stats[action] += 1
     stats.pop("current_article", None)
+    # A successful delete response alone cannot prove a clean inventory.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        current = store.inventory()
+        if all(len(current.get(d.id, [])) == 1
+               and current[d.id][0]["status"] == "completed"
+               and current[d.id][0]["attributes"]["sha256"] == d.digest for d in docs):
+            stats["inventory_verified"] = len(docs)
+            return
+    raise RuntimeError("remote inventory did not converge")
