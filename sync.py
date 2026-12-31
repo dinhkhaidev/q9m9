@@ -108,6 +108,8 @@ def synchronize(store, known, docs, stats, folder=None):
                 inconsistent.add(d.id)
         stats["unresolved_ids"] = sorted(inconsistent)
         if not inconsistent:
+            # Exclude retained articles whose source text was unavailable this run.
+            stats["estimated_verified_chunks"] = sum(estimate_chunks(d.text) for d in docs)
             stats["inventory_verified"] = len(current)
             return
     raise RuntimeError("remote inventory did not converge")

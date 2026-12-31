@@ -240,6 +240,17 @@ class SyncTests(unittest.TestCase):
         client.upload.assert_not_called()
         client.detach.assert_not_called()
 
+    def test_chunk_estimates_distinguish_new_verified_and_unavailable(self):
+        docs = [Document(n, "word " * n) for n in (300, 301, 540, 541)]
+        initial = self.sync(docs)
+        self.assertEqual(initial["estimated_new_chunks"], 1 + 2 + 2 + 3)
+        self.assertEqual(initial["estimated_verified_chunks"], 8)
+        replay = self.sync(docs[:3])
+        self.assertEqual(replay["estimated_new_chunks"], 0)
+        self.assertEqual(replay["estimated_verified_chunks"], 5)
+        self.assertEqual(replay["active_verified"], 3)
+        self.assertEqual(replay["inventory_verified"], 4)
+
     def test_delta_and_replay(self):
         self.assertEqual(self.sync([self.doc])["added"], 1)
         replay = self.sync([self.doc])
