@@ -85,9 +85,16 @@ def catalog(get=None):
             articles[key] = row
         page += 1
         url = data["next_page"]
-    if len(articles) != count or count < 30 or YOUTUBE not in articles:
+    if len(articles) != count or count < 30:
         raise ValueError("incomplete source catalog")
     return articles
+
+
+def select_articles(articles):
+    """Zendesk returns UTC timestamps. Break ties by ID across page boundaries."""
+    recent = sorted(articles, key=lambda k: (articles[k].get("updated_at") or "", k),
+                    reverse=True)[:30]
+    return set(recent) | ({YOUTUBE, 59043702015891} & articles.keys())
 
 
 def normalize(row):

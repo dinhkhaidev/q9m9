@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from source import YOUTUBE, catalog, normalize
+from source import YOUTUBE, catalog, normalize, select_articles
 
 
 def prepare(articles, selected, stats):
@@ -37,11 +37,14 @@ def run():
     started = time.monotonic()
     stats = {"run": uuid.uuid4().hex, "status": "failed",
              "mode": "export" if args.export_only else "sync"}
+    stage = "source catalog"
     try:
         articles = catalog()
         stats["discovered"] = stats["fetched"] = len(articles)
-        selected = set(list(articles)[:30]) | {YOUTUBE} | ({59043702015891} & articles.keys())
+        selected = select_articles(articles)
+        stats["youtube_available"] = YOUTUBE in articles
         if not args.export_only:
+            stage = "store configuration or inventory"
             from provider import Store
             store = Store(os.environ["GEMINI_API_KEY"],
                           os.environ["GEMINI_FILE_SEARCH_STORE_NAME"])
@@ -49,19 +52,23 @@ def run():
             selected.update(known.keys() & articles.keys())
             from sync import inspect_inventory, synchronize
             inspect_inventory(known, selected, stats)
+        stage = "article validation"
         docs = prepare(articles, selected, stats)
+        stage = "local output"
         out = Path("output")
         out.mkdir(exist_ok=True)
         if not args.export_only:
+            stage = "store synchronization"
             synchronize(store, known, docs, stats, folder=out)
+        stage = "local output"
         for doc in docs:
             (out / f"{doc.id}.md").write_bytes(doc.text.encode())
         stats["status"] = "exported" if args.export_only else "success"
         return 0
     except Exception as exc:
         stats["error"] = type(exc).__name__
-        if isinstance(exc, (ValueError, KeyError, RuntimeError)) and type(exc).__module__ == "builtins":
-            stats["reason"] = str(exc)[:160]
+        # Exceptions may include request URLs, credentials or provider payloads.
+        stats["reason"] = "replacement quarantined" if stats.get("quarantined") else stage + " failed"
         return 1
     finally:
         stats["seconds"] = round(time.monotonic() - started, 2)

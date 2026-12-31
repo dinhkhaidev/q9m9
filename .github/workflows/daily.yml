@@ -39,10 +39,10 @@ jobs:
         run: |
           set -euo pipefail
           if ! jq -e 'type == "object" and has("status")' result.json >/dev/null 2>&1; then
-            echo '{"status":"failed","error":"No worker summary"}' > result.json
+            echo '{"status":"failed","error":"No worker summary","reason":"Worker did not produce a valid summary"}' > result.json
           fi
           jq --arg timestamp "$(date -u +%FT%TZ)" --arg commit "$GITHUB_SHA" --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{run,mode,status,seconds,discovered,fetched,selected,unselected,normalized,accepted,rejected,rejected_ids,validated,added,updated,skipped,uploaded,indexed,estimated_new_chunks,active_verified,inventory_verified,detached,unavailable_retained,unavailable_ids,duplicate_ids,duplicates_before,unresolved_ids,quarantined,quarantine,current_article,error} | with_entries(select(.value != null)) | . + {$timestamp,$commit,$run_url}' result.json > last-run.json
+            '{run,mode,status,seconds,discovered,fetched,youtube_available,selected,unselected,normalized,accepted,rejected,rejected_ids,validated,added,updated,skipped,uploaded,indexed,estimated_new_chunks,active_verified,inventory_verified,detached,unavailable_retained,unavailable_ids,duplicate_ids,duplicates_before,unresolved_ids,quarantined,quarantine,current_article,error,reason} | with_entries(select(.value != null)) | . + {$timestamp,$commit,$run_url}' result.json > last-run.json
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
           parents=()

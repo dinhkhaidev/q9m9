@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import main
 from provider import Store
-from source import Document, ENDPOINT, ORIGIN, YOUTUBE, catalog, normalize
+from source import Document, ENDPOINT, ORIGIN, YOUTUBE, catalog, normalize, select_articles
 from sync import synchronize
 
 
@@ -30,6 +30,25 @@ def article():
 
 
 class SourceTests(unittest.TestCase):
+    def test_selection_survives_missing_guide_and_timestamp_ties(self):
+        rows = [dict(article(), id=i) for i in range(1, 32)]
+        page = dict(count=len(rows), page=1, articles=rows, next_page=None)
+        articles = catalog(Mock(return_value=Mock(**{"json.return_value": page})))
+        expected = set(range(2, 32))
+        self.assertEqual(select_articles(articles), expected)
+        self.assertEqual(select_articles(dict(reversed(articles.items()))), expected)
+        articles[YOUTUBE] = dict(article(), id=YOUTUBE, updated_at="2020-01-01T00:00:00Z")
+        self.assertEqual(select_articles(articles), expected | {YOUTUBE})
+
+    def test_relative_targets_include_query_fragment_and_parent_path(self):
+        row = article()
+        row["body"] += ('<a href="../help?q=a&amp;b=2#step">Parent</a>'
+                        '<a href="#save">Jump</a><a href="javascript:void(0)">Ignore</a>')
+        text = normalize(row).text
+        self.assertIn(f"[Parent]({ORIGIN}/hc/en-us/help?q=a&b=2#step)", text)
+        self.assertIn(f"[Jump]({row['html_url']}#save)", text)
+        self.assertNotIn("javascript:", text)
+
     def test_warning_list_and_rejected_count(self):
         row = article()
         row["body"] += ("<table><tr><td>IMPORTANT</td></tr><tr><td><ul>"
@@ -84,12 +103,15 @@ class SourceTests(unittest.TestCase):
                 read(bad, second)
 
     @patch("sys.argv", ["main.py"])
-    @patch("main.catalog", side_effect=ValueError("incomplete source catalog"))
+    @patch("main.catalog", side_effect=ValueError("sensitive provider details"))
     def test_source_failure_exits_before_provider(self, _):
         with redirect_stdout(io.StringIO()) as out, patch("provider.Store") as store:
             self.assertEqual(main.run(), 1)
             store.assert_not_called()
-        self.assertEqual(json.loads(out.getvalue())["status"], "failed")
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["reason"], "source catalog failed")
+        self.assertNotIn("sensitive provider details", out.getvalue())
 
 
 class CitationTests(unittest.TestCase):
@@ -148,6 +170,7 @@ class SyncTests(unittest.TestCase):
             stats = json.loads(log.getvalue())
             self.assertEqual(stats["status"], "failed")
             self.assertEqual(stats["quarantine"], {"42": "severe_shrink"})
+            self.assertEqual(stats["reason"], "replacement quarantined")
             self.assertEqual(saved.read_bytes(), original.text.encode())
             client.upload.assert_not_called()
             client.detach.assert_not_called()
