@@ -1,8 +1,8 @@
 {
-  "run": "195cc07a5dce45118847a17aa7f05edd",
+  "run": "3a72efc40226428db6a0cd8f475299e1",
   "mode": "sync",
   "status": "success",
-  "seconds": 8.25,
+  "seconds": 59.54,
   "discovered": 404,
   "fetched": 404,
   "youtube_available": true,
@@ -19,6 +19,7 @@
   "uploaded": 0,
   "indexed": 0,
   "estimated_new_chunks": 0,
+  "estimated_verified_chunks": 192,
   "active_verified": 35,
   "inventory_verified": 35,
   "detached": 0,
@@ -29,7 +30,7 @@
   "unresolved_ids": [],
   "quarantined": 0,
   "quarantine": {},
-  "timestamp": "2026-12-31T01:18:11Z",
-  "commit": "43ae8d5121cf3b6ff59dfddb404b9cbbb31198a1",
-  "run_url": "https://github.com/dinhkhaidev/q9m9/actions/runs/52877387927"
+  "timestamp": "2026-12-31T01:37:07Z",
+  "commit": "fd288d744e364578750ab26921202db196ca5fff",
+  "run_url": "https://github.com/dinhkhaidev/q9m9/actions/runs/52879768128"
 }
